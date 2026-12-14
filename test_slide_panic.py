@@ -5,7 +5,7 @@ from collections import deque
 from pathlib import Path
 
 from slide_panic import (Game, ScoreStore, score_screen, MAPS, DIR,
-                         DIFFICULTIES, FIXED_TILES, TIME_LIMIT, inside)
+                         DIFFICULTIES, FIXED_TILES, TIME_LIMIT, inside, normalize_key, terminal_warning)
 
 
 # Known solutions, expressed as directions of the empty space.
@@ -126,6 +126,21 @@ class SlideTests(unittest.TestCase):
             self.assertEqual(len(ScoreStore(path).top('2')),1)
             self.assertEqual(store.top('3'), [])
             self.assertIn('VERY HARD',score_screen(store,'1'))
+
+    def test_fullwidth_keys(self):
+        for key, expected in [('ｗ', 'U'), ('Ａ', 'L'), ('ｓ', 'D'),
+                              ('Ｄ', 'R'), ('　', 'START'), ('Ｆ', 'FAST'),
+                              ('ｑ', 'QUIT'), ('５', '5'), ('あ', None)]:
+            self.assertEqual(normalize_key(key), expected)
+
+    def test_terminal_warning(self):
+        self.assertIsNone(terminal_warning(80, 40))
+        self.assertIsNone(terminal_warning(120, 50))
+        for cols, rows in [(79, 40), (80, 39), (20, 3)]:
+            warning = terminal_warning(cols, rows)
+            self.assertIsNotNone(warning)
+            self.assertTrue(all(len(line) < cols for line in warning.splitlines()))
+            self.assertLess(len(warning.splitlines()), rows)
 
     def test_render_ascii(self):
         for mid in MAPS:
