@@ -1,7 +1,9 @@
-"""SLIDE PANIC v1.0 - terminal action puzzle (Python 3, stdlib only)."""
+"""SLIDE PANIC v1.0.1 - terminal action puzzle (Python 3, stdlib only)."""
 import argparse
 import os
 import math
+import shutil
+import unicodedata
 import sys
 import time
 import sqlite3
@@ -13,6 +15,8 @@ from contextlib import contextmanager
 SIZE = 5
 TILE_SIZE = 5
 TIME_LIMIT = 300
+MIN_COLS = 80
+MIN_ROWS = 40
 DIFFICULTIES = {
     "EASY": 1.25,
     "NORMAL": 1.0,
@@ -186,7 +190,7 @@ class Game:
                 self.stop('CLEAR' if self.cp_passed else 'CP MISSED', now)
 
     def render(self, now, ascii_only=False, color=True):
-        lines = [f'SLIDE PANIC v1.0   |   MAP {self.map_id}: {MAPS[self.map_id]["name"]}',
+        lines = [f'SLIDE PANIC v1.0.1   |   MAP {self.map_id}: {MAPS[self.map_id]["name"]}',
                  f'TIME {self.remaining(now):05.1f}/{TIME_LIMIT}s   MOVES {self.moves:03d}',
                  f'CP {len(self.visited)}/{len(self.checkpoints)}   GOAL {"OPEN" if self.cp_passed else "LOCKED"}',
                  f'LEVEL: {self.difficulty} x{SCORE_MULTIPLIERS[self.difficulty]}  STEP: {self.step_seconds:.2f}s  FF: {"ON" if self.fast else "OFF"}',
@@ -280,7 +284,7 @@ class ScoreStore:
 
 
 def score_screen(store, map_id, interactive=True):
-    lines = [f'SLIDE PANIC v1.0 | HIGH SCORES | MAP {map_id}: {MAPS[map_id]["name"]}',
+    lines = [f'SLIDE PANIC v1.0.1 | HIGH SCORES | MAP {map_id}: {MAPS[map_id]["name"]}',
              '', ' RK  LEVEL          TIME(s)   MOVES      SCORE',
              '-----------------------------------------------']
     try:
@@ -357,11 +361,37 @@ class Keyboard:
                     return None
                 seq, self.pending = self.pending[:3], self.pending[3:]
                 return {b'\x1b[A':'U',b'\x1b[B':'D',b'\x1b[D':'L',b'\x1b[C':'R'}.get(seq)
-            key = chr(self.pending[0])
-            self.pending = self.pending[1:]
-        if key in DIFFICULTY_KEYS:
-            return key
-        return {'w':'U','s':'D','a':'L','d':'R',' ':'START','f':'FAST','r':'RESET','m':'MAP','q':'QUIT','p':'SCORES'}.get(key.lower())
+            # Read one complete UTF-8 character, including full-width input.
+            first = self.pending[0]
+            length = (1 if first < 128 else 2 if 194 <= first <= 223 else
+                      3 if 224 <= first <= 239 else 4 if 240 <= first <= 244 else 1)
+            if len(self.pending) < length:
+                return None
+            try:
+                key = self.pending[:length].decode('utf-8')
+            except UnicodeDecodeError:
+                self.pending = self.pending[1:]
+                return None
+            self.pending = self.pending[length:]
+        return normalize_key(key)
+
+
+def normalize_key(key):
+    key = unicodedata.normalize('NFKC', key).lower()
+    if key in DIFFICULTY_KEYS:
+        return key
+    return {'w':'U','s':'D','a':'L','d':'R',' ':'START','f':'FAST','r':'RESET','m':'MAP','q':'QUIT','p':'SCORES'}.get(key)
+
+
+def terminal_warning(cols, rows):
+    if cols >= MIN_COLS and rows >= MIN_ROWS:
+        return None
+    lines = ['Terminal too small.',
+             f'Current: {cols} x {rows}',
+             f'Required: {MIN_COLS} x {MIN_ROWS}',
+             'Enlarge the terminal to continue.',
+             'Q: quit']
+    return '\n'.join(line[:max(0, cols-1)] for line in lines[:max(0, rows-1)])
 
 
 def main():
@@ -391,11 +421,35 @@ def main():
     cached_score_map = None
     cached_score_frame = ''
     recorded_run = None
+    paused_at = None
     with terminal():
         sys.stdout.write('\x1b[2J\x1b[H\x1b[?25l')
         try:
             while True:
                 now = time.monotonic()
+                cols, rows = shutil.get_terminal_size((MIN_COLS, MIN_ROWS))
+                warning = terminal_warning(cols, rows)
+                if warning is not None:
+                    if paused_at is None:
+                        paused_at = now
+                        sys.stdout.write('\x1b[2J\x1b[H')
+                        previous_frame = None
+                    if keyboard.read() == 'QUIT':
+                        break
+                    if warning != previous_frame:
+                        sys.stdout.write('\x1b[H\x1b[2J' + warning)
+                        sys.stdout.flush()
+                        previous_frame = warning
+                    time.sleep(0.04)
+                    continue
+                if paused_at is not None:
+                    if game.status == 'RUNNING':
+                        duration = now - paused_at
+                        game.started += duration
+                        next_step += duration
+                    paused_at = None
+                    previous_frame = None
+                    sys.stdout.write('\x1b[2J\x1b[H')
                 if game.status == 'RUNNING':
                     if game.remaining(now) <= 0:
                         game.stop('TIME UP', now)
